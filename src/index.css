@@ -106,9 +106,10 @@ svg {
     transform-origin: center center;
 }
 
-#exportButton {
+.exportButton {
     width: 100%;
     padding: 12px;
+    margin-bottom: 10px;
     background-color: #0d6efd;
     color: white;
     border: none;

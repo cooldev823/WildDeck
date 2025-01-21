@@ -14,12 +14,13 @@ import {
   BufferGeometry,
   Group,
   Spherical,
+  MeshStandardMaterial,
   WebGLRenderTarget,
   PerspectiveCamera,
   Mesh,
   ShapeGeometry,
   MeshBasicMaterial,
-  DoubleSide,
+  DoubleSide
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
@@ -31,11 +32,10 @@ import GUI from 'lil-gui'
 import { Camera } from './components/camera'
 import { Light } from './components/lights'
 import ExportGltf from './managers/ExportGltf'
-import { PdfExport } from './components/pdfExport'
-import { setupSky } from './components/sky'
-import vertexShader from './glsl/main.vert'
-import fragmentShader from './glsl/main.frag'
-import gsap from 'gsap'
+import { PdfExport } from './managers/PdfExport'
+import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+import { AddLabels } from './components/AddLabels'
+
 
 
 export default class MainScene {
@@ -67,17 +67,29 @@ export default class MainScene {
       {
         name: 'model1',
         gltf: './assets/Table1.glb',
+      },
+      {
+        name: 'tableTexture',
+        texture: './assets/table-texture.jpg',
+      },
+      {
+        name: 'helvetiker_regular',
+        font: './assets/helvetiker_regular.typeface.json',
       }
     ]
 
     await LoaderManager.load(assets)
+    this.meshes = new Group()
     this.setScene();
     this.setupLabelRenderer();
     this.setRender()
-    this.modelSetUp();
     this.camera = new Camera(this.scene);
     this.light = new Light(this.scene);
+    this.addLabels = new AddLabels(this.scene, this.meshes);
+    this.modelSetUp();
+
     this.pdfExport = new PdfExport(this.scene, this.renderer);
+    this.exportGltf = new ExportGltf();
     // setupSky(this.scene);
     this.setControls()
     this.setRaycaster()
@@ -85,16 +97,24 @@ export default class MainScene {
     this.handleResize()
     this.events()
     this.addSvg()
-    const exportBtn = document.getElementById('exportButton')
 
-    // Remove any existing event listeners (optional)
-    exportBtn.replaceWith(exportBtn.cloneNode(true));
-    const newExportBtn = document.getElementById('exportButton');
+    const exportPdf = document.getElementById('exportPdf')
+    exportPdf.replaceWith(exportPdf.cloneNode(true));
+    const newExportPdf = document.getElementById('exportPdf');
 
-    newExportBtn.addEventListener('click', () => {
+    newExportPdf.addEventListener('click', () => {
       this.pdfExport.exportImageHandler();
     });
+
+    const exportGltf = document.getElementById('exportGltf')
+    exportGltf.replaceWith(exportGltf.cloneNode(true));
+    const newExportGltf = document.getElementById('exportGltf');
+
+    newExportGltf.addEventListener('click', () => {
+      this.exportGltf.export(this.meshes);
+    });
     this.compass = document.getElementById('compass')
+    this.scene.add(this.meshes)
   }
 
   setRender() {
@@ -116,9 +136,19 @@ export default class MainScene {
 
   modelSetUp() {
     this.scene1 = LoaderManager.assets[`model1`].gltf.scene
+    console.log("scene1", this.scene1)
     this.scene.add(this.scene1)
+    this.scene1.renderOrder = 1;
+    this.meshes.add(this.scene1)
     this.scene1.traverse((child) => {
-      if (child.isMesh) {
+      if (child.isMesh || child.isLine) {
+        if (child.isMesh) {
+          child.visible = false;
+        }
+        const material = new MeshStandardMaterial({
+          map: LoaderManager.assets[`tableTexture`].texture,
+        });
+        child.material = material;
         this.calMeasure(child)
       }
     });
@@ -138,7 +168,6 @@ export default class MainScene {
     loader.load(svg, (data) => {
       const paths = data.paths;
       const group = new Group();
-      console.log("paths", paths)
 
       for (let i = 0; i < paths.length; i++) {
         const path = paths[i];
@@ -164,71 +193,83 @@ export default class MainScene {
   }
 
   calMeasure(model) {
-    if (model.isMesh) {
-      console.log("model", model.name)
-      const edgesGeometry = new EdgesGeometry(model.geometry);
-      const randomColor = 0xffffff;
-      const edgesMaterial = new LineBasicMaterial({ color: randomColor });
+    if (model.isMesh || model.isLine) {
+      console.log("Processing model:", model.name);
 
-      const edges = new LineSegments(edgesGeometry, edgesMaterial);
-      model.parent.add(edges);
-      edges.matrix.copy(model.matrix);
-      edges.matrixAutoUpdate = false;
-      const bbox = new Box3().setFromObject(model);
-      const dimensions = new Vector3();
-      bbox.getSize(dimensions);
-
-
-      if (model.name === "length") {
-        const sizeZ = bbox.max.z - bbox.min.z;
-        console.log("LengthZ:", sizeZ);
-
-        // Calculate middle point
-        const middleZ = (bbox.max.z + bbox.min.z) / 2;
-        const middleY = (bbox.max.y + bbox.min.y) / 2;
-        const middleX = (bbox.max.x + bbox.min.x) / 2;
-
-        this.addLabel(`Length: ${sizeZ.toFixed(2)}`).position.set(middleX, middleY, middleZ);
+      // Check if geometry has valid positions
+      if (!model.geometry || !model.geometry.attributes.position) {
+        console.warn(`Model ${model.name} has invalid geometry`);
+        return;
       }
 
-      if (model.name === "width") {
-        const sizeX = bbox.max.x - bbox.min.x;
-        console.log("WidthX:", sizeX);
+      try {
+        // Only create edges geometry for meshes, not for lines
+        if (model.isMesh) {
+          const edgesGeometry = new EdgesGeometry(model.geometry);
 
-        // Calculate middle point
-        const middleZ = (bbox.max.z + bbox.min.z) / 2;
-        const middleY = (bbox.max.y + bbox.min.y) / 2;
-        const middleX = (bbox.max.x + bbox.min.x) / 2;
+          // Verify edges geometry was created successfully
+          if (!edgesGeometry.attributes.position) {
+            console.warn(`Failed to create edges for ${model.name}`);
+            return;
+          }
 
-        this.addLabel(`Width: ${sizeX.toFixed(2)}`).position.set(middleX, middleY, middleZ);
+          const randomColor = 0xff0000;
+          const edgesMaterial = new LineBasicMaterial({ color: randomColor });
+          const edges = new LineSegments(edgesGeometry, edgesMaterial);
+
+          model.parent.add(edges);
+          edges.matrix.copy(model.matrix);
+          edges.matrixAutoUpdate = false;
+        }
+
+        // Compute bounding box for both meshes and lines
+        const bbox = new Box3();
+        model.geometry.computeBoundingBox();
+        bbox.copy(model.geometry.boundingBox).applyMatrix4(model.matrixWorld);
+
+        const dimensions = new Vector3();
+        bbox.getSize(dimensions);
+
+        // Only proceed with label creation if we have valid dimensions
+        if (!isNaN(dimensions.x) && !isNaN(dimensions.y) && !isNaN(dimensions.z)) {
+          const middleZ = (bbox.max.z + bbox.min.z) / 2;
+          const middleY = (bbox.max.y + bbox.min.y) / 2;
+          const middleX = (bbox.max.x + bbox.min.x) / 2;
+
+          // Rest of the label creation logic
+          if (model.name === "length") {
+            const sizeZ = bbox.max.z - bbox.min.z;
+            console.log("LengthZ:", sizeZ);
+            this.addLabels.createLabel(`Length: ${sizeZ.toFixed(2)}`, middleX, middleY, middleZ);
+          }
+
+          if (model.name === "width") {
+            const sizeX = bbox.max.x - bbox.min.x;
+            console.log("WidthX:", sizeX);
+            this.addLabels.createLabel(`Width: ${sizeX.toFixed(2)}`, middleX, middleY, middleZ);
+          }
+
+          if (model.name === "height") {
+            const sizeY = bbox.max.y - bbox.min.y;
+            console.log("HeightY:", sizeY);
+            this.addLabels.createLabel(`Height: ${sizeY.toFixed(2)}`, middleX, middleY, middleZ);
+          }
+
+          const depthLineGeometry = new BufferGeometry().setFromPoints([
+            new Vector3(bbox.min.x - 0.2, bbox.min.y, bbox.min.z),
+            new Vector3(bbox.min.x - 0.2, bbox.min.y, bbox.max.z)
+          ]);
+          const depthLine = new Line(
+            depthLineGeometry,
+            new LineBasicMaterial({ color: 0x0000ff }) // Blue for depth
+          );
+          // model.add(depthLine);
+        } else {
+          console.warn(`Invalid dimensions for model ${model.name}`);
+        }
+      } catch (error) {
+        console.error(`Error processing model ${model.name}:`, error);
       }
-
-      if (model.name === "Cube") {
-        const sizeZ = bbox.max.z - bbox.min.z;
-        console.log("CubeZ:", sizeZ);
-      }
-
-      if (model.name === "height") {
-        const sizeY = bbox.max.y - bbox.min.y;
-        console.log("HeightY:", sizeY);
-
-        // Calculate middle point
-        const middleZ = (bbox.max.z + bbox.min.z) / 2;
-        const middleY = (bbox.max.y + bbox.min.y) / 2;
-        const middleX = (bbox.max.x + bbox.min.x) / 2;
-
-        this.addLabel(`Height: ${sizeY.toFixed(2)}`).position.set(middleX, middleY, middleZ);
-      }
-
-      const depthLineGeometry = new BufferGeometry().setFromPoints([
-        new Vector3(bbox.min.x - 0.2, bbox.min.y, bbox.min.z),
-        new Vector3(bbox.min.x - 0.2, bbox.min.y, bbox.max.z)
-      ]);
-      const depthLine = new Line(
-        depthLineGeometry,
-        new LineBasicMaterial({ color: 0x0000ff }) // Blue for depth
-      );
-      // model.add(depthLine);
     }
   }
 
@@ -269,15 +310,6 @@ export default class MainScene {
     link.click();
   }
 
-  addLabel(text) {
-    const p = document.createElement('p')
-    p.textContent = text
-    const label = new CSS2DObject(p)
-    label.position.set(0, -5, 0)
-    this.scene.add(label)
-    return label
-  }
-
   takeScreenshot() {
     if (!this.renderer || !this.scene || !this.camera?.camera) {
       console.error('Scene not fully initialized for screenshot')
@@ -311,6 +343,13 @@ export default class MainScene {
   }
 
   draw = (time) => {
+    // Update all text meshes to face the camera
+    this.scene.traverse((object) => {
+      if (object.isLabel) {
+        object.quaternion.copy(this.camera.camera.quaternion);
+      }
+    });
+
     this.renderer.render(this.scene, this.camera.camera)
     this.raf = window.requestAnimationFrame(this.draw)
     this.labelRenderer.render(this.scene, this.camera.camera)
@@ -326,6 +365,9 @@ export default class MainScene {
   handleResize = () => {
     this.width = window.innerWidth
     this.height = window.innerHeight
+    this.renderer.setSize(this.width, this.height)
+    this.labelRenderer.setSize(this.width, this.height)
+    this.pdfExport.renderTarget.setSize(this.width, this.height)
 
     // Update camera
     this.camera.camera.aspect = this.width / this.height
